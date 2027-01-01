@@ -799,6 +799,11 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc
         : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
         : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
+    if (msg == WM_KEYDOWN && wp == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+        !(GetKeyState(VK_MENU) & 0x8000)) {
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        return 0;
+    }
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);

@@ -351,7 +351,10 @@ typedef enum {
     FOCUS_CLEAR_PASS,
     FOCUS_TOGGLE_AUTOSTART,
     FOCUS_SAVE_RELAY,
-    FOCUS_COUNT
+    FOCUS_RECENT_CONNECT_BASE,
+    FOCUS_RECENT_EDIT_BASE = FOCUS_RECENT_CONNECT_BASE + MAX_RECENTS,
+    FOCUS_RECENT_DEL_BASE = FOCUS_RECENT_EDIT_BASE + MAX_RECENTS,
+    FOCUS_COUNT = FOCUS_RECENT_DEL_BASE + MAX_RECENTS
 } FocusId;
 
 typedef enum {
@@ -2611,6 +2614,7 @@ static void paint_app(HDC hdc) {
                         || g_app.hover_id == (ActionId)(ACT_RECENT_DEL_BASE + i));
             uint32_t row_bd = editing ? C_FOCUS : (row_hov ? C_BORDER_HI : C_BORDER);
             fill_round_rect(mx, cy, rw, row_h, (float)dp(8), (editing || row_hov) ? C_SURFACE : C_SIDEBAR, row_bd);
+            set_focus_rect((FocusId)(FOCUS_RECENT_CONNECT_BASE + i), mx, cy, rw, row_h);
 
             int text_w = rw - dp(168);
             if (text_w < dp(60)) text_w = dp(60);
@@ -2636,8 +2640,10 @@ static void paint_app(HDC hdc) {
                 (editing || ehov) ? C_BORDER_HI : (row_hov ? C_SURFACE : C_SIDEBAR));
             draw_icon_edit((float)(ex + dp(14)), (float)(ey + dp(14)), (float)dp(11), (editing || ehov) ? C_TEXT : C_SEC);
             add_hit(ex, ey, dp(28), dp(28), (ActionId)(ACT_RECENT_EDIT_BASE + i));
+            set_focus_rect((FocusId)(FOCUS_RECENT_EDIT_BASE + i), ex, ey, dp(28), dp(28));
 
             draw_button(mx + rw - dp(34), cy + dp(8), dp(28), dp(28), "\xC3\x97", (ActionId)(ACT_RECENT_DEL_BASE + i), 2, g_app.f_body);
+            set_focus_rect((FocusId)(FOCUS_RECENT_DEL_BASE + i), mx + rw - dp(34), cy + dp(8), dp(28), dp(28));
             cy += row_step;
         }
         if (need_sb) {
@@ -2702,7 +2708,34 @@ static HWND focus_edit_hwnd(FocusId id) {
     return NULL;
 }
 
+static int focus_recent_kind(FocusId id, int *idx) {
+    if (id >= FOCUS_RECENT_CONNECT_BASE && id < FOCUS_RECENT_EDIT_BASE) {
+        *idx = (int)(id - FOCUS_RECENT_CONNECT_BASE);
+        return 0;
+    }
+    if (id >= FOCUS_RECENT_EDIT_BASE && id < FOCUS_RECENT_DEL_BASE) {
+        *idx = (int)(id - FOCUS_RECENT_EDIT_BASE);
+        return 1;
+    }
+    if (id >= FOCUS_RECENT_DEL_BASE && id < FOCUS_COUNT) {
+        *idx = (int)(id - FOCUS_RECENT_DEL_BASE);
+        return 2;
+    }
+    return -1;
+}
+
+static FocusId focus_recent_id(int kind, int idx) {
+    if (kind == 0) return (FocusId)(FOCUS_RECENT_CONNECT_BASE + idx);
+    if (kind == 1) return (FocusId)(FOCUS_RECENT_EDIT_BASE + idx);
+    return (FocusId)(FOCUS_RECENT_DEL_BASE + idx);
+}
+
 static ActionId focus_action(FocusId id) {
+    int ridx = 0;
+    int rkind = focus_recent_kind(id, &ridx);
+    if (rkind == 0) return (ActionId)(ACT_RECENT_BASE + ridx);
+    if (rkind == 1) return (ActionId)(ACT_RECENT_EDIT_BASE + ridx);
+    if (rkind == 2) return (ActionId)(ACT_RECENT_DEL_BASE + ridx);
     switch (id) {
         case FOCUS_COPY_CODE: return ACT_COPY_CODE;
         case FOCUS_COPY_ID: return ACT_COPY_ID;
@@ -2727,6 +2760,8 @@ static ActionId focus_action(FocusId id) {
 
 static int focus_visible(FocusId id) {
     if (id == FOCUS_NONE) return 0;
+    int ridx = 0;
+    if (focus_recent_kind(id, &ridx) >= 0) return ridx < g_app.recent_count;
     if (id == FOCUS_EDIT_REMOTE) return g_app.edit_remote && IsWindowVisible(g_app.edit_remote);
     if (id == FOCUS_EDIT_PASS) return g_app.edit_pass && IsWindowVisible(g_app.edit_pass);
     if (id == FOCUS_EDIT_RELAY) return g_app.edit_relay && IsWindowVisible(g_app.edit_relay);
@@ -2771,22 +2806,43 @@ static const FocusId k_focus_order[] = {
 };
 
 static FocusId focus_step(FocusId cur, int dir) {
-    int n = (int)(sizeof(k_focus_order) / sizeof(k_focus_order[0]));
+    FocusId order[FOCUS_COUNT];
+    int n = 0;
+    int fixed_n = (int)(sizeof(k_focus_order) / sizeof(k_focus_order[0]));
+    int recent_n = g_app.recent_count;
+    if (recent_n > MAX_RECENTS) recent_n = MAX_RECENTS;
+    for (int i = 0; i < fixed_n; i++) {
+        if (k_focus_order[i] == FOCUS_COPY_CODE) {
+            for (int j = 0; j < recent_n; j++) {
+                order[n++] = (FocusId)(FOCUS_RECENT_CONNECT_BASE + j);
+                order[n++] = (FocusId)(FOCUS_RECENT_EDIT_BASE + j);
+                order[n++] = (FocusId)(FOCUS_RECENT_DEL_BASE + j);
+            }
+        }
+        order[n++] = k_focus_order[i];
+    }
     int idx = -1;
     if (cur != FOCUS_NONE) {
         for (int i = 0; i < n; i++) {
-            if (k_focus_order[i] == cur) { idx = i; break; }
+            if (order[i] == cur) { idx = i; break; }
         }
     }
     if (idx < 0) idx = dir > 0 ? -1 : n;
     for (int k = 0; k < n; k++) {
         idx = (idx + dir + n) % n;
-        if (focus_visible(k_focus_order[idx])) return k_focus_order[idx];
+        if (focus_visible(order[idx])) return order[idx];
     }
     return FOCUS_NONE;
 }
 
 static void focus_set(FocusId id) {
+    int ridx = 0;
+    if (focus_recent_kind(id, &ridx) >= 0) {
+        int vis = g_app.recent_visible > 0 ? g_app.recent_visible : 1;
+        if (ridx < g_app.recent_scroll) g_app.recent_scroll = ridx;
+        else if (ridx >= g_app.recent_scroll + vis) g_app.recent_scroll = ridx - vis + 1;
+        if (g_app.recent_scroll < 0) g_app.recent_scroll = 0;
+    }
     g_app.focus_id = id;
     if (focus_is_edit(id)) {
         HWND h = focus_edit_hwnd(id);
@@ -2818,6 +2874,17 @@ static FocusId focus_hit_at(int x, int y, ActionId h) {
 static void focus_revalidate(void) {
     FocusId id = g_app.focus_id;
     if (id == FOCUS_NONE || focus_is_edit(id) || focus_visible(id)) return;
+    int ridx = 0;
+    int rkind = focus_recent_kind(id, &ridx);
+    if (rkind >= 0) {
+        if (g_app.recent_count > 0) {
+            if (ridx >= g_app.recent_count) ridx = g_app.recent_count - 1;
+            focus_set(focus_recent_id(rkind, ridx));
+        } else {
+            focus_set(FOCUS_COPY_CODE);
+        }
+        return;
+    }
     focus_set(focus_step(id, 1));
 }
 

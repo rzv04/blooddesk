@@ -30,6 +30,9 @@
 #ifndef DWMWA_TEXT_COLOR
 #define DWMWA_TEXT_COLOR 36
 #endif
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER 0x1501
+#endif
 
 // ---- Quiet Obsidian Graphite Ramp + Single Blood Crimson Accent (unslop darkroom craft) ----
 #define C_BG          0x0B0C0Eu
@@ -394,10 +397,6 @@ typedef struct {
     HWND edit_pass;
     HWND edit_rename;
     HWND edit_relay;
-    WNDPROC orig_remote_proc;
-    WNDPROC orig_pass_proc;
-    WNDPROC orig_rename_proc;
-    WNDPROC orig_relay_proc;
     HBRUSH edit_brush;
     HICON app_icon;
     HFONT f_serif, f_serif_it, f_h1, f_h2, f_body, f_small, f_mono, f_mono_sm, f_tiny;
@@ -795,31 +794,19 @@ static HICON create_brand_icon(int sz) {
     return icon;
 }
 
-static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc
-        : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
-        : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
-    LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
-    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
-    if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
-        HDC hdc = GetDC(hwnd);
-        if (hdc) {
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
-                : ((hwnd == g_app.edit_rename) ? L()->rename_ph
-                : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
-            wchar_t wph[128];
-            int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
-            HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, rgb_to_cref(C_MUTED));
-            if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(hdc, old);
-            ReleaseDC(hwnd, hdc);
-        }
-    }
-    return r;
+static void set_edit_cue(HWND edit, const char *utf8) {
+    if (!edit || !utf8) return;
+    wchar_t wph[128];
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wph, 128);
+    if (n > 0) SendMessageW(edit, EM_SETCUEBANNER, TRUE, (LPARAM)wph);
+}
+
+static void update_edit_cues(void) {
+    const LangPack *lp = L();
+    set_edit_cue(g_app.edit_remote, lp->connect_ph);
+    set_edit_cue(g_app.edit_pass, lp->pass_ph);
+    set_edit_cue(g_app.edit_relay, lp->relay_ph);
+    set_edit_cue(g_app.edit_rename, lp->rename_ph);
 }
 
 static void add_hit(int x, int y, int rw, int rh, ActionId id) {
@@ -947,6 +934,36 @@ static void get_data_path_w(const wchar_t *filename, wchar_t out[MAX_PATH]) {
     _snwprintf(dir, MAX_PATH, L"%ls\\BloodDesk", lad);
     CreateDirectoryW(dir, NULL);
     _snwprintf(out, MAX_PATH, L"%ls\\%ls", dir, filename);
+}
+
+static HANDLE enable_comctl6(ULONG_PTR *cookie) {
+    wchar_t path[MAX_PATH];
+    get_data_path_w(L"comctl32v6.manifest", path);
+    static const char manifest[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n"
+        "  <dependency><dependentAssembly>\n"
+        "    <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" "
+        "processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\" />\n"
+        "  </dependentAssembly></dependency>\n"
+        "</assembly>\n";
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    DWORD written = 0;
+    BOOL ok = WriteFile(f, manifest, (DWORD)(sizeof(manifest) - 1), &written, NULL);
+    CloseHandle(f);
+    if (!ok || written != sizeof(manifest) - 1) return NULL;
+    ACTCTXW ac;
+    memset(&ac, 0, sizeof(ac));
+    ac.cbSize = sizeof(ac);
+    ac.lpSource = path;
+    HANDLE ctx = CreateActCtxW(&ac);
+    if (ctx == INVALID_HANDLE_VALUE) return NULL;
+    if (!ActivateActCtx(ctx, cookie)) {
+        ReleaseActCtx(ctx);
+        return NULL;
+    }
+    return ctx;
 }
 
 static int detect_os_lang(void) {
@@ -2913,9 +2930,7 @@ static void on_action(ActionId id) {
     } else if (id == ACT_CYCLE_LANG) {
         g_app.lang = (g_app.lang + 1) % LANG_COUNT;
         save_config();
-        InvalidateRect(g_app.edit_remote, NULL, TRUE);
-        InvalidateRect(g_app.edit_pass, NULL, TRUE);
-        if (g_app.edit_relay) InvalidateRect(g_app.edit_relay, NULL, TRUE);
+        update_edit_cues();
     } else if (id == ACT_CONNECT) {
         wchar_t wbuf[256] = {0};
         char buf[512] = {0};
@@ -3187,6 +3202,8 @@ int32_t bd_gui_run(int32_t auto_wan) {
     DWORD pids[2];
     if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
     SetProcessDPIAware();
+    ULONG_PTR act_cookie = 0;
+    HANDLE act_ctx = enable_comctl6(&act_cookie);
     memset(&g_app, 0, sizeof(g_app));
     g_app.edit_recent_idx = -1;
     g_app.rename_closed_idx = -1;
@@ -3269,7 +3286,6 @@ int32_t bd_gui_run(int32_t auto_wan) {
         g_app.hwnd, (HMENU)(INT_PTR)ID_EDIT_REMOTE, wc.hInstance, NULL);
     SendMessageW(g_app.edit_remote, WM_SETFONT, (WPARAM)g_app.f_body, TRUE);
     SendMessageW(g_app.edit_remote, EM_SETLIMITTEXT, 255, 0);
-    g_app.orig_remote_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_remote, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
 
     g_app.edit_pass = CreateWindowExW(
         0, L"EDIT", L"",
@@ -3278,7 +3294,6 @@ int32_t bd_gui_run(int32_t auto_wan) {
         g_app.hwnd, (HMENU)(INT_PTR)ID_EDIT_PASS, wc.hInstance, NULL);
     SendMessageW(g_app.edit_pass, WM_SETFONT, (WPARAM)g_app.f_body, TRUE);
     SendMessageW(g_app.edit_pass, EM_SETLIMITTEXT, 127, 0);
-    g_app.orig_pass_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_pass, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
 
     g_app.edit_relay = CreateWindowExW(
         0, L"EDIT", L"",
@@ -3292,7 +3307,6 @@ int32_t bd_gui_run(int32_t auto_wan) {
         MultiByteToWideChar(CP_UTF8, 0, g_app.relay, -1, wr, 192);
         SetWindowTextW(g_app.edit_relay, wr);
     }
-    g_app.orig_relay_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_relay, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
 
     g_app.edit_rename = CreateWindowExW(
         0, L"EDIT", L"",
@@ -3301,8 +3315,8 @@ int32_t bd_gui_run(int32_t auto_wan) {
         g_app.hwnd, (HMENU)(INT_PTR)ID_EDIT_RENAME, wc.hInstance, NULL);
     SendMessageW(g_app.edit_rename, WM_SETFONT, (WPARAM)g_app.f_body, TRUE);
     SendMessageW(g_app.edit_rename, EM_SETLIMITTEXT, 63, 0);
-    g_app.orig_rename_proc = (WNDPROC)SetWindowLongPtrW(g_app.edit_rename, GWLP_WNDPROC, (LONG_PTR)edit_subproc);
 
+    update_edit_cues();
     layout_edit_controls();
     ShowWindow(g_app.hwnd, SW_SHOW);
     UpdateWindow(g_app.hwnd);
@@ -3351,5 +3365,9 @@ int32_t bd_gui_run(int32_t auto_wan) {
     DeleteObject(g_app.f_serif); DeleteObject(g_app.f_serif_it); DeleteObject(g_app.f_h1); DeleteObject(g_app.f_h2);
     DeleteObject(g_app.f_body); DeleteObject(g_app.f_small); DeleteObject(g_app.f_tiny);
     DeleteObject(g_app.f_mono); DeleteObject(g_app.f_mono_sm);
+    if (act_ctx) {
+        DeactivateActCtx(0, act_cookie);
+        ReleaseActCtx(act_ctx);
+    }
     return 0;
 }

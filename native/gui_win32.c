@@ -800,11 +800,13 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
         : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
     LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
+    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
         HDC hdc = GetDC(hwnd);
         if (hdc) {
             RECT rc;
             GetClientRect(hwnd, &rc);
+            FillRect(hdc, &rc, g_app.edit_brush);
             const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
                 : ((hwnd == g_app.edit_rename) ? L()->rename_ph
                 : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
@@ -3034,6 +3036,11 @@ static LRESULT CALLBACK gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_COMMAND: {
             int cid = LOWORD(wp), code = HIWORD(wp);
+            if ((cid == ID_EDIT_REMOTE || cid == ID_EDIT_PASS || cid == ID_EDIT_RENAME || cid == ID_EDIT_RELAY) &&
+                code == EN_CHANGE) {
+                InvalidateRect((HWND)lp, NULL, TRUE);
+                return 0;
+            }
             if ((cid == ID_EDIT_REMOTE || cid == ID_EDIT_PASS || cid == ID_EDIT_RENAME || cid == ID_EDIT_RELAY) &&
                 (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
                 FocusId eid = focus_for_edit_cid(cid);

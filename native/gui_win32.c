@@ -3325,14 +3325,35 @@ int32_t bd_gui_run(int32_t auto_wan) {
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         if (m.message == WM_KEYDOWN) {
             HWND fe = GetFocus();
-            if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000) &&
-                m.wParam >= 'A' && m.wParam <= 'Z' &&
-                (fe == g_app.edit_remote || fe == g_app.edit_pass || fe == g_app.edit_relay || fe == g_app.edit_rename)) {
-                if (m.wParam == 'A') {
-                    SendMessageW(fe, EM_SETSEL, 0, -1);
+            int edit_focus = (fe == g_app.edit_remote || fe == g_app.edit_pass || fe == g_app.edit_relay || fe == g_app.edit_rename);
+            if (edit_focus && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+                if (m.wParam == VK_BACK) {
+                    DWORD sel_start = 0, sel_end = 0;
+                    SendMessageW(fe, EM_GETSEL, (WPARAM)&sel_start, (LPARAM)&sel_end);
+                    int start = (int)sel_start, end = (int)sel_end;
+                    if (start > end) { int tmp = start; start = end; end = tmp; }
+                    if (start == end) {
+                        wchar_t buf[512];
+                        int len = GetWindowTextW(fe, buf, 512);
+                        if (len < 0) len = 0;
+                        if (end > len) end = len;
+                        start = end;
+                        while (start > 0 && (buf[start - 1] == L' ' || buf[start - 1] == L'\t')) start--;
+                        while (start > 0 && buf[start - 1] != L' ' && buf[start - 1] != L'\t') start--;
+                    }
+                    if (end > start) {
+                        SendMessageW(fe, EM_SETSEL, (WPARAM)start, (LPARAM)end);
+                        SendMessageW(fe, EM_REPLACESEL, TRUE, (LPARAM)L"");
+                    }
                     continue;
                 }
-                if (m.wParam != 'C' && m.wParam != 'V' && m.wParam != 'X' && m.wParam != 'Z' && m.wParam != 'Y') continue;
+                if (m.wParam >= 'A' && m.wParam <= 'Z') {
+                    if (m.wParam == 'A') {
+                        SendMessageW(fe, EM_SETSEL, 0, -1);
+                        continue;
+                    }
+                    if (m.wParam != 'C' && m.wParam != 'V' && m.wParam != 'X' && m.wParam != 'Z' && m.wParam != 'Y') continue;
+                }
             }
             FocusId fid = g_app.focus_id;
             if (fid != FOCUS_NONE && !focus_is_edit(fid) && (m.wParam == VK_RETURN || m.wParam == VK_SPACE)) {

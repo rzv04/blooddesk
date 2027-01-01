@@ -799,25 +799,23 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc
         : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
         : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
-    if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
+    if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0 && GetFocus() != hwnd) {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         if (hdc) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             FillRect(hdc, &rc, g_app.edit_brush);
-            if (GetFocus() != hwnd) {
-                const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
-                    : ((hwnd == g_app.edit_rename) ? L()->rename_ph
-                    : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
-                wchar_t wph[128];
-                int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
-                HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, rgb_to_cref(C_MUTED));
-                if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                SelectObject(hdc, old);
-            }
+            const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
+                : ((hwnd == g_app.edit_rename) ? L()->rename_ph
+                : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
+            wchar_t wph[128];
+            int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
+            HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, rgb_to_cref(C_MUTED));
+            if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(hdc, old);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -2765,6 +2763,7 @@ static const FocusId k_focus_order[] = {
     FOCUS_TOGGLE_AUTOSTART,
     FOCUS_EDIT_RELAY,
     FOCUS_SAVE_RELAY,
+    FOCUS_EDIT_RENAME,
     FOCUS_COPY_CODE,
     FOCUS_COPY_ID,
     FOCUS_COPY_PIN,
@@ -3024,6 +3023,7 @@ static LRESULT CALLBACK gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             layout_edit_controls();
+            focus_revalidate();
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case WM_GETMINMAXINFO: {
@@ -3340,6 +3340,7 @@ int32_t bd_gui_run(int32_t auto_wan) {
                         start = end;
                         while (start > 0 && (buf[start - 1] == L' ' || buf[start - 1] == L'\t')) start--;
                         while (start > 0 && buf[start - 1] != L' ' && buf[start - 1] != L'\t') start--;
+                        SecureZeroMemory(buf, sizeof(buf));
                     }
                     if (end > start) {
                         SendMessageW(fe, EM_SETSEL, (WPARAM)start, (LPARAM)end);

@@ -799,10 +799,9 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     WNDPROC orig = (hwnd == g_app.edit_pass) ? g_app.orig_pass_proc
         : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
         : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
-    LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
-    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
-        HDC hdc = GetDC(hwnd);
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
         if (hdc) {
             RECT rc;
             GetClientRect(hwnd, &rc);
@@ -817,9 +816,12 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             SetTextColor(hdc, rgb_to_cref(C_MUTED));
             if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, old);
-            ReleaseDC(hwnd, hdc);
         }
+        EndPaint(hwnd, &ps);
+        return 0;
     }
+    LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
+    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
     return r;
 }
 

@@ -806,22 +806,24 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             RECT rc;
             GetClientRect(hwnd, &rc);
             FillRect(hdc, &rc, g_app.edit_brush);
-            const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
-                : ((hwnd == g_app.edit_rename) ? L()->rename_ph
-                : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
-            wchar_t wph[128];
-            int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
-            HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, rgb_to_cref(C_MUTED));
-            if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(hdc, old);
+            if (GetFocus() != hwnd) {
+                const char *ph = (hwnd == g_app.edit_pass) ? L()->pass_ph
+                    : ((hwnd == g_app.edit_rename) ? L()->rename_ph
+                    : ((hwnd == g_app.edit_relay) ? L()->relay_ph : L()->connect_ph));
+                wchar_t wph[128];
+                int n = MultiByteToWideChar(CP_UTF8, 0, ph, -1, wph, 128);
+                HFONT old = (HFONT)SelectObject(hdc, g_app.f_body);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, rgb_to_cref(C_MUTED));
+                if (n > 1) DrawTextW(hdc, wph, n - 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, old);
+            }
         }
         EndPaint(hwnd, &ps);
         return 0;
     }
     LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
-    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
     return r;
 }
 

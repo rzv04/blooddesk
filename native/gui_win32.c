@@ -329,6 +329,32 @@ static void sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
 }
 
 typedef enum {
+    FOCUS_NONE = 0,
+    FOCUS_EDIT_REMOTE,
+    FOCUS_EDIT_PASS,
+    FOCUS_EDIT_RELAY,
+    FOCUS_EDIT_RENAME,
+    FOCUS_COPY_CODE,
+    FOCUS_COPY_ID,
+    FOCUS_COPY_PIN,
+    FOCUS_REGEN_PIN,
+    FOCUS_FPS_60,
+    FOCUS_FPS_120,
+    FOCUS_PICK_SOURCE,
+    FOCUS_COPY_TS,
+    FOCUS_OPEN_WEB,
+    FOCUS_COPY_URL,
+    FOCUS_UPDATE,
+    FOCUS_CYCLE_LANG,
+    FOCUS_CONNECT,
+    FOCUS_SAVE_PASS,
+    FOCUS_CLEAR_PASS,
+    FOCUS_TOGGLE_AUTOSTART,
+    FOCUS_SAVE_RELAY,
+    FOCUS_COUNT
+} FocusId;
+
+typedef enum {
     ACT_NONE = 0,
     ACT_COPY_CODE,
     ACT_COPY_ID,
@@ -387,7 +413,8 @@ typedef struct {
     ActionId hover_id;
     ActionId press_id;
     int tracking_mouse;
-    int focus_ctrl; // 0=none, 1=remote, 2=pass, 3=rename, 4=relay
+    FocusId focus_id;
+    RECT focus_rc[FOCUS_COUNT];
     int fast_poll;
 
     int lang;
@@ -531,6 +558,33 @@ static void fill_round_rect(int x, int y, int rw, int rh, float rad, uint32_t fi
                     blend_px(&row[px], fill, cov);
                 }
             }
+        }
+    }
+}
+
+static void stroke_round_rect(int x, int y, int rw, int rh, float rad, uint32_t col, float thick) {
+    if (rw <= 0 || rh <= 0) return;
+    int x0 = x - 2 < 0 ? 0 : x - 2;
+    int y0 = y - 2 < 0 ? 0 : y - 2;
+    int x1 = x + rw + 2 > g_app.w ? g_app.w : x + rw + 2;
+    int y1 = y + rh + 2 > g_app.h ? g_app.h : y + rh + 2;
+    float cx = (float)x + (float)rw * 0.5f;
+    float cy = (float)y + (float)rh * 0.5f;
+    float hx = (float)rw * 0.5f - rad;
+    float hy = (float)rh * 0.5f - rad;
+    for (int py = y0; py < y1; py++) {
+        float dy = fabsf(((float)py + 0.5f) - cy) - hy;
+        float qy = dy > 0.0f ? dy : 0.0f;
+        uint32_t *row = g_app.px + (size_t)py * (size_t)g_app.w;
+        for (int px = x0; px < x1; px++) {
+            float dx = fabsf(((float)px + 0.5f) - cx) - hx;
+            float qx = dx > 0.0f ? dx : 0.0f;
+            float inside = dx > dy ? dx : dy;
+            float dist = sqrtf(qx * qx + qy * qy) + (inside < 0.0f ? inside : 0.0f) - rad;
+            float band = fabsf(dist + thick * 0.5f) - thick * 0.5f;
+            float cov = 0.5f - band;
+            if (cov > 1.0f) cov = 1.0f;
+            if (cov > 0.0f) blend_px(&row[px], col, cov);
         }
     }
 }
@@ -746,6 +800,7 @@ static LRESULT CALLBACK edit_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         : ((hwnd == g_app.edit_rename) ? g_app.orig_rename_proc
         : ((hwnd == g_app.edit_relay) ? g_app.orig_relay_proc : g_app.orig_remote_proc));
     LRESULT r = CallWindowProcW(orig, hwnd, msg, wp, lp);
+    if (msg == WM_KILLFOCUS) InvalidateRect(hwnd, NULL, TRUE);
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
         HDC hdc = GetDC(hwnd);
         if (hdc) {
@@ -2232,6 +2287,11 @@ static void layout_edit_controls(void) {
     layout_rename_control();
 }
 
+static void set_focus_rect(FocusId id, int x, int y, int rw, int rh) {
+    RECT *r = &g_app.focus_rc[id];
+    r->left = x; r->top = y; r->right = x + rw; r->bottom = y + rh;
+}
+
 static void paint_app(HDC hdc) {
     RECT cr;
     GetClientRect(g_app.hwnd, &cr);
@@ -2239,6 +2299,7 @@ static void paint_app(HDC hdc) {
     if (W < 64 || H < 64) return;
     ensure_backbuffer(W, H);
     g_app.hit_count = 0;
+    memset(g_app.focus_rc, 0, sizeof(g_app.focus_rc));
     const LangPack *lp = L();
 
     int sb_w = dp(312);
@@ -2313,6 +2374,7 @@ static void paint_app(HDC hdc) {
         draw_icon_copy((float)ix, (float)(copy_y + dp(18)), (float)dp(11), hov ? C_TEXT : C_SEC);
         draw_text_utf8(lp->copy_code, ix + dp(12), copy_y, tw + dp(6), dp(36), g_app.f_body, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         add_hit(sx, copy_y, sw, dp(36), ACT_COPY_CODE);
+        set_focus_rect(FOCUS_COPY_CODE, sx, copy_y, sw, dp(36));
     }
 
     // Structured tabular spec rows (strict 4px grid, aligned columns)
@@ -2325,6 +2387,7 @@ static void paint_app(HDC hdc) {
     draw_text_utf8(g_app.device_id[0] ? g_app.device_id : "--- --- ---", sx + dp(48), r1_y, sw - dp(48), dp(26),
         g_app.f_mono, (g_app.hover_id == ACT_COPY_ID) ? 0xFFFFFFu : C_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     add_hit(sx, r1_y, sw, dp(26), ACT_COPY_ID);
+    set_focus_rect(FOCUS_COPY_ID, sx, r1_y, sw, dp(26));
 
     int r2_y = r1_y + dp(30);
     char pin_fmt[24];
@@ -2338,7 +2401,9 @@ static void paint_app(HDC hdc) {
     draw_text_utf8(pin_fmt, sx + dp(48), r2_y, sw - dp(112), dp(26),
         g_app.f_mono, (g_app.hover_id == ACT_COPY_PIN) ? 0xFFFFFFu : C_TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     add_hit(sx, r2_y, sw - dp(60), dp(26), ACT_COPY_PIN);
+    set_focus_rect(FOCUS_COPY_PIN, sx, r2_y, sw - dp(60), dp(26));
     draw_button(sx + sw - dp(54), r2_y + dp(1), dp(54), dp(24), lp->new_pin, ACT_REGEN_PIN, 0, g_app.f_small);
+    set_focus_rect(FOCUS_REGEN_PIN, sx + sw - dp(54), r2_y + dp(1), dp(54), dp(24));
 
     // Tactile 2-segment [ 60 | 120 ] Hz stream control
     int r3_y = r2_y + dp(30);
@@ -2357,6 +2422,8 @@ static void paint_app(HDC hdc) {
     draw_text_utf8("120", seg_x + seg_w / 2, seg_y, seg_w / 2, seg_h, g_app.f_small, is_120 ? 0xFFFFFFu : C_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     add_hit(seg_x, seg_y, seg_w / 2, seg_h, ACT_FPS_60);
     add_hit(seg_x + seg_w / 2, seg_y, seg_w / 2, seg_h, ACT_FPS_120);
+    set_focus_rect(FOCUS_FPS_60, seg_x, seg_y, seg_w / 2, seg_h);
+    set_focus_rect(FOCUS_FPS_120, seg_x + seg_w / 2, seg_y, seg_w / 2, seg_h);
 
     // Compact single-window capture selector (full screen vs any open occluded window)
     int r4_y = r3_y + dp(32);
@@ -2371,6 +2438,7 @@ static void paint_app(HDC hdc) {
         g_app.target_win_hwnd[0] ? C_TEXT : C_SEC, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     draw_text_utf8("\xE2\x96\xBE", src_bx + src_bw - dp(18), src_by, dp(14), dp(24), g_app.f_small, C_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     add_hit(src_bx, src_by, src_bw, dp(24), ACT_PICK_SOURCE);
+    set_focus_rect(FOCUS_PICK_SOURCE, src_bx, src_by, src_bw, dp(24));
     g_app.src_btn_rc.left = src_bx; g_app.src_btn_rc.top = src_by;
     g_app.src_btn_rc.right = src_bx + src_bw; g_app.src_btn_rc.bottom = src_by + dp(24);
 
@@ -2397,18 +2465,21 @@ static void paint_app(HDC hdc) {
             snprintf(upd_lbl, sizeof(upd_lbl), lp->upd_btn, g_app.update_tag);
         }
         draw_button(mx + mw - dp(64) - uw, dp(22), uw, dp(28), upd_lbl, ACT_UPDATE, 1, g_app.f_small);
+        set_focus_rect(FOCUS_UPDATE, mx + mw - dp(64) - uw, dp(22), uw, dp(28));
         hdr_right += uw + dp(8);
     }
     draw_text_utf8(lp->connect_title, mx, dp(22), mw - hdr_right, dp(28), g_app.f_h1, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     char lang_lbl[16];
     snprintf(lang_lbl, sizeof(lang_lbl), "%s \xE2\x96\xBE", lp->code);
     draw_button(mx + mw - dp(56), dp(22), dp(56), dp(28), lang_lbl, ACT_CYCLE_LANG, 0, g_app.f_small);
+    set_focus_rect(FOCUS_CYCLE_LANG, mx + mw - dp(56), dp(22), dp(56), dp(28));
 
     // Primary connect input (with live focus hairline!) + single crimson CTA
     int btn_w = dp(104);
     int inp_w = mw - btn_w - dp(12);
-    fill_round_rect(mx, dp(64), inp_w, dp(40), (float)dp(8), C_SURFACE, (g_app.focus_ctrl == 1) ? C_FOCUS : C_BORDER_HI);
+    fill_round_rect(mx, dp(64), inp_w, dp(40), (float)dp(8), C_SURFACE, (g_app.focus_id == FOCUS_EDIT_REMOTE) ? C_FOCUS : C_BORDER_HI);
     draw_button(mx + inp_w + dp(12), dp(64), btn_w, dp(40), lp->connect_btn, ACT_CONNECT, 1, g_app.f_body);
+    set_focus_rect(FOCUS_CONNECT, mx + inp_w + dp(12), dp(64), btn_w, dp(40));
 
     // Secondary session utilities with subtle 1.25px vector icons
     int ql_y = dp(114);
@@ -2419,6 +2490,7 @@ static void paint_app(HDC hdc) {
         draw_icon_globe((float)(mx + dp(15)), (float)(ql_y + dp(14)), (float)dp(10), h1 ? C_TEXT : C_SEC);
         draw_text_utf8(lp->open_web, mx + dp(26), ql_y, w1 - dp(32), dp(28), g_app.f_small, h1 ? C_TEXT : C_SEC, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         add_hit(mx, ql_y, w1, dp(28), ACT_OPEN_WEB);
+        set_focus_rect(FOCUS_OPEN_WEB, mx, ql_y, w1, dp(28));
 
         int x2 = mx + w1 + dp(8);
         int h2 = (g_app.hover_id == ACT_COPY_URL), p2 = (g_app.press_id == ACT_COPY_URL);
@@ -2426,6 +2498,7 @@ static void paint_app(HDC hdc) {
         draw_icon_link((float)(x2 + dp(15)), (float)(ql_y + dp(14)), (float)dp(10), h2 ? C_TEXT : C_SEC);
         draw_text_utf8(lp->copy_link, x2 + dp(26), ql_y, w2 - dp(32), dp(28), g_app.f_small, h2 ? C_TEXT : C_SEC, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         add_hit(x2, ql_y, w2, dp(28), ACT_COPY_URL);
+        set_focus_rect(FOCUS_COPY_URL, x2, ql_y, w2, dp(28));
 
         if (has_ts) {
             int x3 = x2 + w2 + dp(8);
@@ -2434,6 +2507,7 @@ static void paint_app(HDC hdc) {
                 char ts_btn[80];
                 snprintf(ts_btn, sizeof(ts_btn), "Tailscale (%s)", g_app.ts_ip);
                 draw_button(x3, ql_y, w3, dp(28), ts_btn, ACT_COPY_TS, 0, g_app.f_small);
+                set_focus_rect(FOCUS_COPY_TS, x3, ql_y, w3, dp(28));
             }
         }
     }
@@ -2454,12 +2528,15 @@ static void paint_app(HDC hdc) {
     int py = dp(204);
     int right_btns = g_app.has_unattended ? dp(156) : dp(88);
     int pw = mw - right_btns - dp(12);
-    fill_round_rect(mx, py, pw, dp(34), (float)dp(8), C_SURFACE, (g_app.focus_ctrl == 2) ? C_FOCUS : C_BORDER_HI);
+    fill_round_rect(mx, py, pw, dp(34), (float)dp(8), C_SURFACE, (g_app.focus_id == FOCUS_EDIT_PASS) ? C_FOCUS : C_BORDER_HI);
     if (g_app.has_unattended) {
         draw_button(mx + pw + dp(12), py, dp(84), dp(34), lp->save_btn, ACT_SAVE_PASS, 0, g_app.f_small);
+        set_focus_rect(FOCUS_SAVE_PASS, mx + pw + dp(12), py, dp(84), dp(34));
         draw_button(mx + pw + dp(104), py, dp(52), dp(34), lp->clear_btn, ACT_CLEAR_PASS, 2, g_app.f_small);
+        set_focus_rect(FOCUS_CLEAR_PASS, mx + pw + dp(104), py, dp(52), dp(34));
     } else {
         draw_button(mx + pw + dp(12), py, dp(88), dp(34), lp->save_btn, ACT_SAVE_PASS, 0, g_app.f_small);
+        set_focus_rect(FOCUS_SAVE_PASS, mx + pw + dp(12), py, dp(88), dp(34));
     }
 
     // Real toggle-switch row for Start with Windows
@@ -2469,6 +2546,7 @@ static void paint_app(HDC hdc) {
     draw_text_utf8(lp->autostart_lbl, mx, ay, mw - dp(48), dp(30), g_app.f_body, C_SEC, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     draw_toggle_switch(mx + mw - dp(36), ay + dp(5), g_app.autostart_on, ACT_TOGGLE_AUTOSTART);
     add_hit(mx, ay, mw, dp(30), ACT_TOGGLE_AUTOSTART);
+    set_focus_rect(FOCUS_TOGGLE_AUTOSTART, mx, ay, mw, dp(30));
 
     // Compact 1-click Relay server row (optional; enables 9-digit Device ID connections)
     {
@@ -2478,8 +2556,9 @@ static void paint_app(HDC hdc) {
         int rw = mw - lbl_w - save_w - dp(12);
         if (rw < dp(100)) rw = dp(100);
         draw_text_utf8(lp->relay_lbl, mx, rly_y, lbl_w - dp(4), dp(32), g_app.f_small, C_SEC, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        fill_round_rect(rx, rly_y, rw, dp(32), (float)dp(8), C_SURFACE, (g_app.focus_ctrl == 4) ? C_FOCUS : C_BORDER_HI);
+        fill_round_rect(rx, rly_y, rw, dp(32), (float)dp(8), C_SURFACE, (g_app.focus_id == FOCUS_EDIT_RELAY) ? C_FOCUS : C_BORDER_HI);
         draw_button(rx + rw + dp(12), rly_y, save_w, dp(32), lp->save_btn, ACT_SAVE_RELAY, 0, g_app.f_small);
+        set_focus_rect(FOCUS_SAVE_RELAY, rx + rw + dp(12), rly_y, save_w, dp(32));
     }
 
     // Hairline divider -> Recents section
@@ -2580,6 +2659,15 @@ static void paint_app(HDC hdc) {
         draw_text_utf8(g_app.toast_msg, mx + mw - tw + dp(22), ty, tw - dp(30), th, g_app.f_small, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
+    if (g_app.focus_id != FOCUS_NONE) {
+        RECT *fr = &g_app.focus_rc[g_app.focus_id];
+        if (fr->right > fr->left && fr->bottom > fr->top) {
+            int pad = dp(2);
+            stroke_round_rect(fr->left - pad, fr->top - pad, fr->right - fr->left + pad * 2,
+                fr->bottom - fr->top + pad * 2, (float)dp(9) + (float)pad, C_FOCUS, 1.6f);
+        }
+    }
+
     BitBlt(hdc, 0, 0, W, H, g_app.mem_dc, 0, 0, SRCCOPY);
 }
 
@@ -2589,6 +2677,144 @@ static ActionId hit_test(int x, int y) {
         if (x >= r->left && x <= r->right && y >= r->top && y <= r->bottom) return g_app.hits[i].id;
     }
     return ACT_NONE;
+}
+
+static FocusId focus_for_edit_cid(int cid) {
+    if (cid == ID_EDIT_REMOTE) return FOCUS_EDIT_REMOTE;
+    if (cid == ID_EDIT_PASS) return FOCUS_EDIT_PASS;
+    if (cid == ID_EDIT_RELAY) return FOCUS_EDIT_RELAY;
+    if (cid == ID_EDIT_RENAME) return FOCUS_EDIT_RENAME;
+    return FOCUS_NONE;
+}
+
+static int focus_is_edit(FocusId id) {
+    return id >= FOCUS_EDIT_REMOTE && id <= FOCUS_EDIT_RENAME;
+}
+
+static HWND focus_edit_hwnd(FocusId id) {
+    if (id == FOCUS_EDIT_REMOTE) return g_app.edit_remote;
+    if (id == FOCUS_EDIT_PASS) return g_app.edit_pass;
+    if (id == FOCUS_EDIT_RELAY) return g_app.edit_relay;
+    if (id == FOCUS_EDIT_RENAME) return g_app.edit_rename;
+    return NULL;
+}
+
+static ActionId focus_action(FocusId id) {
+    switch (id) {
+        case FOCUS_COPY_CODE: return ACT_COPY_CODE;
+        case FOCUS_COPY_ID: return ACT_COPY_ID;
+        case FOCUS_COPY_PIN: return ACT_COPY_PIN;
+        case FOCUS_REGEN_PIN: return ACT_REGEN_PIN;
+        case FOCUS_FPS_60: return ACT_FPS_60;
+        case FOCUS_FPS_120: return ACT_FPS_120;
+        case FOCUS_PICK_SOURCE: return ACT_PICK_SOURCE;
+        case FOCUS_COPY_TS: return ACT_COPY_TS;
+        case FOCUS_OPEN_WEB: return ACT_OPEN_WEB;
+        case FOCUS_COPY_URL: return ACT_COPY_URL;
+        case FOCUS_UPDATE: return ACT_UPDATE;
+        case FOCUS_CYCLE_LANG: return ACT_CYCLE_LANG;
+        case FOCUS_CONNECT: return ACT_CONNECT;
+        case FOCUS_SAVE_PASS: return ACT_SAVE_PASS;
+        case FOCUS_CLEAR_PASS: return ACT_CLEAR_PASS;
+        case FOCUS_TOGGLE_AUTOSTART: return ACT_TOGGLE_AUTOSTART;
+        case FOCUS_SAVE_RELAY: return ACT_SAVE_RELAY;
+        default: return ACT_NONE;
+    }
+}
+
+static int focus_visible(FocusId id) {
+    if (id == FOCUS_NONE) return 0;
+    if (id == FOCUS_EDIT_REMOTE) return g_app.edit_remote && IsWindowVisible(g_app.edit_remote);
+    if (id == FOCUS_EDIT_PASS) return g_app.edit_pass && IsWindowVisible(g_app.edit_pass);
+    if (id == FOCUS_EDIT_RELAY) return g_app.edit_relay && IsWindowVisible(g_app.edit_relay);
+    if (id == FOCUS_EDIT_RENAME) {
+        return g_app.edit_recent_idx >= 0 && g_app.edit_rename && IsWindowVisible(g_app.edit_rename);
+    }
+    if (id == FOCUS_UPDATE) return g_app.update_avail && g_app.update_tag[0] && !g_app.update_busy;
+    if (id == FOCUS_CLEAR_PASS) return g_app.has_unattended != 0;
+    if (id == FOCUS_COPY_TS) {
+        if (!g_app.ts_ip[0]) return 0;
+        RECT cr;
+        GetClientRect(g_app.hwnd, &cr);
+        int mx = dp(312) + dp(28);
+        int mw = cr.right - mx - dp(28);
+        return mw - dp(272) >= dp(90);
+    }
+    return 1;
+}
+
+static const FocusId k_focus_order[] = {
+    FOCUS_EDIT_REMOTE,
+    FOCUS_CONNECT,
+    FOCUS_CYCLE_LANG,
+    FOCUS_UPDATE,
+    FOCUS_OPEN_WEB,
+    FOCUS_COPY_URL,
+    FOCUS_COPY_TS,
+    FOCUS_FPS_60,
+    FOCUS_FPS_120,
+    FOCUS_PICK_SOURCE,
+    FOCUS_EDIT_PASS,
+    FOCUS_SAVE_PASS,
+    FOCUS_CLEAR_PASS,
+    FOCUS_TOGGLE_AUTOSTART,
+    FOCUS_EDIT_RELAY,
+    FOCUS_SAVE_RELAY,
+    FOCUS_COPY_CODE,
+    FOCUS_COPY_ID,
+    FOCUS_COPY_PIN,
+    FOCUS_REGEN_PIN
+};
+
+static FocusId focus_step(FocusId cur, int dir) {
+    int n = (int)(sizeof(k_focus_order) / sizeof(k_focus_order[0]));
+    int idx = -1;
+    if (cur != FOCUS_NONE) {
+        for (int i = 0; i < n; i++) {
+            if (k_focus_order[i] == cur) { idx = i; break; }
+        }
+    }
+    if (idx < 0) idx = dir > 0 ? -1 : n;
+    for (int k = 0; k < n; k++) {
+        idx = (idx + dir + n) % n;
+        if (focus_visible(k_focus_order[idx])) return k_focus_order[idx];
+    }
+    return FOCUS_NONE;
+}
+
+static void focus_set(FocusId id) {
+    g_app.focus_id = id;
+    if (focus_is_edit(id)) {
+        HWND h = focus_edit_hwnd(id);
+        if (h && GetFocus() != h) SetFocus(h);
+    } else if (g_app.hwnd && GetFocus() != g_app.hwnd) {
+        SetFocus(g_app.hwnd);
+    }
+    if (g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void focus_clear(void) {
+    int changed = g_app.focus_id != FOCUS_NONE || (g_app.hwnd && GetFocus() != g_app.hwnd);
+    g_app.focus_id = FOCUS_NONE;
+    if (g_app.hwnd && GetFocus() != g_app.hwnd) SetFocus(g_app.hwnd);
+    if (changed && g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static FocusId focus_hit_at(int x, int y, ActionId h) {
+    if (h == ACT_NONE) return FOCUS_NONE;
+    for (int i = 1; i < FOCUS_COUNT; i++) {
+        FocusId id = (FocusId)i;
+        if (focus_is_edit(id) || !focus_visible(id) || focus_action(id) != h) continue;
+        RECT *r = &g_app.focus_rc[id];
+        if (x >= r->left && x <= r->right && y >= r->top && y <= r->bottom) return id;
+    }
+    return FOCUS_NONE;
+}
+
+static void focus_revalidate(void) {
+    FocusId id = g_app.focus_id;
+    if (id == FOCUS_NONE || focus_is_edit(id) || focus_visible(id)) return;
+    focus_set(focus_step(id, 1));
 }
 
 static void pick_capture_source_menu(void) {
@@ -2654,6 +2880,7 @@ static void pick_capture_source_menu(void) {
         start_host_process();
         show_toast(g_app.target_win_label);
     }
+    if (g_app.focus_id == FOCUS_PICK_SOURCE) focus_set(FOCUS_PICK_SOURCE);
 }
 
 static void on_action(ActionId id) {
@@ -2771,6 +2998,7 @@ static void on_action(ActionId id) {
         }
         g_app.rename_closed_idx = -1;
     }
+    focus_revalidate();
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
@@ -2809,16 +3037,16 @@ static LRESULT CALLBACK gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int cid = LOWORD(wp), code = HIWORD(wp);
             if ((cid == ID_EDIT_REMOTE || cid == ID_EDIT_PASS || cid == ID_EDIT_RENAME || cid == ID_EDIT_RELAY) &&
                 (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
+                FocusId eid = focus_for_edit_cid(cid);
                 if (code == EN_SETFOCUS) {
-                    g_app.focus_ctrl = (cid == ID_EDIT_REMOTE) ? 1
-                        : ((cid == ID_EDIT_PASS) ? 2 : ((cid == ID_EDIT_RENAME) ? 3 : 4));
+                    g_app.focus_id = eid;
                 } else {
                     if (cid == ID_EDIT_RENAME && g_app.edit_recent_idx >= 0) {
                         g_app.rename_closed_idx = g_app.edit_recent_idx;
                         g_app.rename_closed_tick = GetTickCount();
                         finish_rename_recent(1);
                     }
-                    g_app.focus_ctrl = 0;
+                    if (g_app.focus_id == eid) g_app.focus_id = FOCUS_NONE;
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -2868,7 +3096,11 @@ static LRESULT CALLBACK gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_LBUTTONDOWN: {
-            ActionId h = hit_test((short)LOWORD(lp), (short)HIWORD(lp));
+            int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+            ActionId h = hit_test(x, y);
+            FocusId fid = focus_hit_at(x, y, h);
+            if (fid != FOCUS_NONE) focus_set(fid);
+            else focus_clear();
             g_app.press_id = h;
             if (h != ACT_NONE) InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -3082,19 +3314,28 @@ int32_t bd_gui_run(int32_t auto_wan) {
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         if (m.message == WM_KEYDOWN) {
+            FocusId fid = g_app.focus_id;
+            if (fid != FOCUS_NONE && !focus_is_edit(fid) && (m.wParam == VK_RETURN || m.wParam == VK_SPACE)) {
+                if (!(m.lParam & 0x40000000)) on_action(focus_action(fid));
+                continue;
+            }
             if (m.wParam == VK_RETURN) {
                 if (GetFocus() == g_app.edit_remote) { on_action(ACT_CONNECT); continue; }
                 if (GetFocus() == g_app.edit_pass) { on_action(ACT_SAVE_PASS); continue; }
                 if (GetFocus() == g_app.edit_relay) { on_action(ACT_SAVE_RELAY); continue; }
-                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(1); continue; }
+                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(1); focus_clear(); continue; }
             } else if (m.wParam == VK_TAB) {
-                HWND fc = GetFocus();
-                if (fc == g_app.edit_rename) { finish_rename_recent(1); continue; }
-                SetFocus(fc == g_app.edit_remote ? g_app.edit_pass : (fc == g_app.edit_pass ? g_app.edit_relay : g_app.edit_remote));
+                FocusId cur = g_app.focus_id;
+                int dir = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+                if (cur == FOCUS_EDIT_RENAME || GetFocus() == g_app.edit_rename) {
+                    if (cur == FOCUS_NONE) cur = FOCUS_EDIT_RENAME;
+                    finish_rename_recent(1);
+                }
+                focus_set(focus_step(cur, dir));
                 continue;
             } else if (m.wParam == VK_ESCAPE) {
-                if (GetFocus() == g_app.edit_rename) { finish_rename_recent(0); SetFocus(g_app.hwnd); continue; }
-                SetFocus(g_app.hwnd);
+                if (g_app.focus_id == FOCUS_EDIT_RENAME || GetFocus() == g_app.edit_rename) finish_rename_recent(0);
+                focus_clear();
                 continue;
             }
         }
